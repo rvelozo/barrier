@@ -1,4 +1,50 @@
-# Barrier
+# Barrier — native Apple Silicon (arm64) fork
+
+> **This is a fork of [debauchee/barrier](https://github.com/debauchee/barrier) that builds and runs natively on Apple Silicon Macs — no Rosetta — with the GUI migrated to Qt6.** Upstream Barrier ships only an x86_64 binary (so macOS runs it under Rosetta 2, which Apple is phasing out) and has been unmaintained since early 2022. Features, protocol, and configuration are unchanged and stay compatible with upstream Barrier. Everything below the divider is the original README.
+
+## What's different in this fork
+
+- Native **arm64** build (still builds for Intel too)
+- GUI migrated **Qt5 → Qt6** (Qt5 is end-of-life; Homebrew drops `qt@5` in 2027)
+- Modernized macOS build: CMake ≥ 3.5, C++17, macOS 11+ deployment target, self-contained code-signed `.app`
+
+## Building on macOS (Apple Silicon)
+
+```sh
+# Prerequisites: Xcode Command Line Tools + Homebrew
+brew install qtbase qtsvg openssl@3       # Qt6 (preferred); qt@5 also works as a fallback
+
+B_BUILD_TYPE=Release ./clean_build.sh
+# produces build/bundle/Barrier.app and build/bundle/Barrier-<version>.dmg
+```
+
+### ⚠️ Pin the macOS SDK (important)
+
+Building against the macOS 26 "Tahoe" SDK gives the injected mouse cursor **severe lag** — an Apple OS-level regression, not a Barrier bug (see [input-leap#2367](https://github.com/input-leap/input-leap/issues/2367)). Build against the macOS 15 SDK instead, keeping arm64 and the 11.0 deployment target:
+
+```sh
+export B_OSX_SYSROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX15.4.sdk
+```
+
+Verify the result with `otool -l build/bin/barrierc | grep -A4 LC_BUILD_VERSION` — the `sdk` field should read `15.x`, not `26.x`.
+
+### Local overrides (`build_env.sh`)
+
+`clean_build.sh` sources an optional, gitignored `build_env.sh` early, so you can make overrides permanent there, e.g.:
+
+```sh
+# build_env.sh
+export B_OSX_SYSROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX15.4.sdk
+export B_CODESIGN_IDENTITY="<your signing identity>"   # see Permissions below
+```
+
+### Permissions & signing
+
+macOS ties Accessibility / Input Monitoring permissions to the app's **code signature**. The bundle is ad-hoc signed by default, and that identity changes on every rebuild — so macOS makes you re-grant permissions after each build. To keep grants across rebuilds, sign with a stable self-signed identity by setting `B_CODESIGN_IDENTITY` (a code-signing certificate in your keychain).
+
+> Looking ahead: the actively-maintained successor to Barrier is [input-leap](https://github.com/input-leap/input-leap), which also builds natively on Apple Silicon. This fork is for those who specifically want Barrier itself, running native.
+
+---
 
 Eliminate the barrier between your machines.
 Find [releases for windows and macOS here](https://github.com/debauchee/barrier/releases).
