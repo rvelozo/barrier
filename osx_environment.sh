@@ -29,9 +29,15 @@ if [ -z "$BARRIER_BUILD_ENV" ]; then
 
     elif command -v brew; then
         printf "Detected Homebrew\n"
-        QT_PATH=$(brew --prefix qt@5)
+        # Prefer Qt6 (qtbase); fall back to Qt5 (qt@5, deprecated and removed
+        # from Homebrew on 2027-05-19).
+        if brew list --versions qtbase >/dev/null 2>&1; then
+            QT_PATH=$(brew --prefix qtbase)
+        else
+            QT_PATH=$(brew --prefix qt@5)
+        fi
 
-        check_dir_exists "$QT_PATH" 'qt5'
+        check_dir_exists "$QT_PATH" 'qtbase (Qt6) or qt@5'
 
         export BARRIER_BUILD_BREW=1
         export CMAKE_PREFIX_PATH="/opt/procursus:$QT_PATH:$CMAKE_PREFIX_PATH"
