@@ -10,14 +10,27 @@ else
 fi
 # default build configuration
 B_BUILD_TYPE=${B_BUILD_TYPE:-Debug}
+# allow local customizations to the build environment. sourced early so it can
+# override the macOS defaults below (e.g. B_OSX_SYSROOT, B_OSX_ARCH).
+[ -r ./build_env.sh ] && . ./build_env.sh
 if [ "$(uname)" = "Darwin" ]; then
     # OSX needs a lot of extra help, poor thing
     # run the osx_environment.sh script to fix paths
     . ./osx_environment.sh
-    B_CMAKE_FLAGS="-DCMAKE_OSX_SYSROOT=$(xcode-select --print-path)/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk -DCMAKE_OSX_DEPLOYMENT_TARGET=10.9 $B_CMAKE_FLAGS"
+    # Build natively for the host CPU architecture (arm64 on Apple Silicon,
+    # x86_64 on Intel). Override by exporting B_OSX_ARCH before running.
+    B_OSX_ARCH=${B_OSX_ARCH:-$(uname -m)}
+    # Apple Silicon (arm64) requires a minimum deployment target of 11.0.
+    if [ "$B_OSX_ARCH" = "arm64" ]; then
+        B_OSX_DEPLOYMENT_TARGET=${B_OSX_DEPLOYMENT_TARGET:-11.0}
+    else
+        B_OSX_DEPLOYMENT_TARGET=${B_OSX_DEPLOYMENT_TARGET:-10.13}
+    fi
+    # Resolve the active macOS SDK (e.g. MacOSX26.5.sdk) via xcrun rather than
+    # hard-coding the path, which changes between Xcode releases.
+    B_OSX_SYSROOT=${B_OSX_SYSROOT:-$(xcrun --sdk macosx --show-sdk-path)}
+    B_CMAKE_FLAGS="-DCMAKE_OSX_SYSROOT=$B_OSX_SYSROOT -DCMAKE_OSX_ARCHITECTURES=$B_OSX_ARCH -DCMAKE_OSX_DEPLOYMENT_TARGET=$B_OSX_DEPLOYMENT_TARGET $B_CMAKE_FLAGS"
 fi
-# allow local customizations to build environment
-[ -r ./build_env.sh ] && . ./build_env.sh
 
 # Initialise Git submodules
 git submodule update --init --recursive

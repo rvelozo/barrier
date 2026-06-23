@@ -13,7 +13,12 @@ B_BUILDTYPE="@CMAKE_BUILD_TYPE@"
 B_BARRIERC="Barrier.app/Contents/MacOS/barrierc"
 B_BARRIERS="Barrier.app/Contents/MacOS/barriers"
 
-# Colorized output
+# Colorized output. When invoked from a non-interactive build there may be no
+# $TERM, which makes tput exit non-zero and (under pipefail) fail the whole
+# dist step after the dmg was already built. Default TERM and swallow tput
+# errors so cosmetics never break the build.
+export TERM="${TERM:-xterm}"
+tput() { command tput "$@" 2>/dev/null || true ; }
 info() { tput bold; echo "$@"; tput sgr0 ; }
 error() { tput bold; tput setaf 1; echo "$@"; tput sgr0 ; }
 success() { tput bold; tput setaf 2; echo "$@"; tput sgr0 ; }
@@ -38,36 +43,85 @@ cp -r "$B_BINDIR" "$B_MACOS" || exit 1
 # Check for macdeployqt on MacPorts
 if which -s port ; then
     info "MacPorts found, searching for macdeployqt"
-    DEPLOYQT="$(port contents qt5-qttools | grep --only --max-count 1 '/.*macdeployqt')"
+    DEPLOYQT="$(port contents qt5-qttools | grep -o -m 1 '/.*macdeployqt')"
     if [ ! -x "$DEPLOYQT" ]; then
         error "Please install package qt5-qttools"
         exit 1
     fi
 fi
 
-# Check for macdeployqt on Homebrew
+# Check for macdeployqt on Homebrew. Prefer Qt6 (qtbase), fall back to Qt5
+# (qt@5). In Qt6 macdeployqt ships in the qtbase keg's bin directory.
 if which -s brew ; then
     info "Homebrew found, searching for macdeployqt"
-    DEPLOYQT="$(brew list qt@5 | grep --only '/.*macdeployqt' | head -1)"
+    if brew list --versions qtbase >/dev/null 2>&1; then
+        DEPLOYQT="$(brew --prefix qtbase)/bin/macdeployqt"
+    else
+        DEPLOYQT="$(brew --prefix qt@5)/bin/macdeployqt"
+    fi
     if [ ! -x "$DEPLOYQT" ]; then
-        error "Please install package qt"
+        error "Please install qtbase (Qt6) or qt@5"
         exit 1
     fi
 fi
 
-# Use macdeployqt to include libraries and create dmg
+# Use macdeployqt to bundle the Qt frameworks and plugins into the .app
 if [ "$B_BUILDTYPE" = "Release" ]; then
-    info "Building Release disk image (dmg)"
-    "$DEPLOYQT" Barrier.app -dmg \
+    "$DEPLOYQT" Barrier.app \
     -executable="$B_BARRIERC" \
     -executable="$B_BARRIERS" || exit 1
-    mv "Barrier.dmg" "Barrier-$B_VERSION.dmg" || exit 1
-    success "Created Barrier-$B_VERSION.dmg"
 else
-    warn "Disk image (dmg) only created for Release builds"
     info "Building debug bundle"
     "$DEPLOYQT" Barrier.app -no-strip \
     -executable="$B_BARRIERC" \
     -executable="$B_BARRIERS" || exit 1
-    success "Bundle created successfully"
+fi
+
+# Homebrew ships Qt6 as split kegs, so macdeployqt (from qtbase) cannot resolve
+# QtSvg (a separate keg) and leaves the SVG plugins with a dangling @rpath
+# reference. Barrier does not use SVG, so when QtSvg was not bundled, drop those
+# plugins to keep the bundle clean and codesign-valid. On Qt5 (single prefix)
+# QtSvg bundles normally and the plugins are kept.
+if [ ! -d "Barrier.app/Contents/Frameworks/QtSvg.framework" ]; then
+    info "QtSvg not bundled; removing unused SVG plugins"
+    rm -f Barrier.app/Contents/PlugIns/iconengines/libqsvgicon.dylib
+    rm -f Barrier.app/Contents/PlugIns/imageformats/libqsvg.dylib
+fi
+
+# macdeployqt occasionally leaves a bundled library's own install name (LC_ID)
+# or a dependency line pointing at its original Homebrew path (e.g. brotli).
+# Rewrite any such stray references to @rpath so the bundle is fully
+# self-contained and runs on machines without Homebrew.
+info "Rewriting stray Homebrew library references to @rpath"
+find Barrier.app/Contents/Frameworks Barrier.app/Contents/PlugIns -name "*.dylib" | while read -r lib; do
+    libid="$(otool -D "$lib" | sed -n '2p')"
+    case "$libid" in
+        /opt/homebrew/*|/usr/local/*)
+            install_name_tool -id "@rpath/$(basename "$lib")" "$lib" ;;
+    esac
+    otool -L "$lib" | awk 'NR>1 {print $1}' | grep -E '^(/opt/homebrew|/usr/local)/' | while read -r dep; do
+        install_name_tool -change "$dep" "@rpath/$(basename "$dep")" "$lib"
+    done
+done
+
+# Ad-hoc code sign the whole bundle so it carries a valid CodeResources seal and
+# launches without "damaged / cannot be opened" errors. macOS on Apple Silicon
+# requires every Mach-O to carry at least an ad-hoc signature. Export
+# B_CODESIGN_IDENTITY with a "Developer ID Application" identity to sign for
+# distribution outside this machine.
+B_CODESIGN_IDENTITY="${B_CODESIGN_IDENTITY:--}"
+info "Code signing bundle (identity: $B_CODESIGN_IDENTITY)"
+codesign --force --deep --sign "$B_CODESIGN_IDENTITY" Barrier.app || exit 1
+codesign --verify --deep --strict Barrier.app || exit 1
+success "Bundle created and signed successfully"
+
+# Package a disk image for Release builds
+if [ "$B_BUILDTYPE" = "Release" ]; then
+    info "Building Release disk image (dmg)"
+    rm -f "Barrier-$B_VERSION.dmg"
+    hdiutil create -volname "Barrier" -srcfolder Barrier.app -ov -format UDZO \
+        "Barrier-$B_VERSION.dmg" || exit 1
+    success "Created Barrier-$B_VERSION.dmg"
+else
+    warn "Disk image (dmg) only created for Release builds"
 fi
